@@ -674,9 +674,9 @@ def collect_invoices():
         else:
             to_parse.append((firm, f))
 
-    # 3. 신규 파일 병렬 파싱 (최대 10개 동시)
+    # 3. 신규 파일 병렬 파싱 (Streamlit Cloud 1GB 메모리 한도 → 2개만 동시)
     if to_parse:
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {pool.submit(parse_single_file, drive, firm, f): (firm, f)
                        for firm, f in to_parse}
             for fut in as_completed(futures):

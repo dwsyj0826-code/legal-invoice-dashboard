@@ -23,7 +23,7 @@ import json
 from datetime import datetime, date, timedelta
 from dateutil.relativedelta import relativedelta
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import gc
 
 # ============================================================
 # 페이지 설정
@@ -674,26 +674,30 @@ def collect_invoices():
         else:
             to_parse.append((firm, f))
 
-    # 3. 신규 파일 병렬 파싱 (Streamlit Cloud 1GB 메모리 한도 → 2개만 동시)
+    # 3. 신규 파일 순차 파싱 (Streamlit Cloud 1GB 메모리 한도 때문)
+    #    파일 하나 끝낼 때마다 명시적 gc.collect()로 pdfplumber 버퍼 즉시 해제
+    #    10개씩 처리 후 중간 캐시 저장 (크래시 발생 시 진척 보존)
     if to_parse:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = {pool.submit(parse_single_file, drive, firm, f): (firm, f)
-                       for firm, f in to_parse}
-            for fut in as_completed(futures):
-                firm, f = futures[fut]
-                try:
-                    result = fut.result()
-                    if "오류" in result:
-                        errors.append(f"[{firm}] {result['오류']}: {f['name']}")
-                        stats["failed"] += 1
-                    else:
-                        cache[f["id"]] = result
-                        stats["new"] += 1
-                except Exception as e:
-                    errors.append(f"[{firm}] 파싱 예외: {f['name']} ({e})")
+        for i, (firm, f) in enumerate(to_parse):
+            try:
+                result = parse_single_file(drive, firm, f)
+                if "오류" in result:
+                    errors.append(f"[{firm}] {result['오류']}: {f['name']}")
                     stats["failed"] += 1
+                else:
+                    cache[f["id"]] = result
+                    stats["new"] += 1
+            except Exception as e:
+                errors.append(f"[{firm}] 파싱 예외: {f['name']} ({e})")
+                stats["failed"] += 1
+            finally:
+                gc.collect()  # pdfplumber/openpyxl 메모리 즉시 해제
 
-        # 캐시 저장
+            # 10개마다 캐시 중간 저장 (크래시 대비)
+            if (i + 1) % 10 == 0:
+                save_cache_to_drive(drive, cache)
+
+        # 캐시 최종 저장
         save_cache_to_drive(drive, cache)
 
     # 4. 유효 레코드만 추출 (삭제된 파일 제외)
